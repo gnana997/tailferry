@@ -92,3 +92,64 @@ func TestJoinerJoinsManyPieces(t *testing.T) {
 		},
 	})
 }
+
+func TestJoinerKeepsFirstTime(t *testing.T) {
+	start := time.Date(2026, 12, 18, 21, 19, 26, 0, time.UTC)
+
+	j := NewJoiner()
+	j.Add(LogLine{Time: start, Stream: "stdout", Flag: 'P', Text: "hel"})
+	got, done := j.Add(LogLine{Time: start.Add(time.Second), Stream: "stdout", Flag: 'F', Text: "lo"})
+
+	if !done {
+		t.Fatalf("Done: got %v, want true", done)
+	}
+
+	if !got.Time.Equal(start) {
+		t.Errorf("Time: got %v, want %v", got.Time, start)
+	}
+
+	if got.Flag != 'F' {
+		t.Errorf("Flag: got %c, want %c", got.Flag, 'F')
+	}
+}
+
+func TestFlushReturnsLeftovers(t *testing.T) {
+	start := time.Date(2026, 12, 18, 21, 19, 26, 0, time.UTC)
+
+	j := NewJoiner()
+	j.Add(LogLine{Time: start, Stream: "stdout", Flag: 'P', Text: "a"})
+	j.Add(LogLine{Time: start.Add(1 * time.Second), Stream: "stderr", Flag: 'P', Text: "x"})
+	j.Add(LogLine{Time: start.Add(2 * time.Second), Stream: "stdout", Flag: 'P', Text: "b"})
+
+	got := j.Flush()
+	if len(got) != 2 {
+		t.Fatalf("got %d lines, want 2: %+v", len(got), got)
+	}
+	// check got[0].Text and got[1].Text
+
+	if got[0].Text != "ab" {
+		t.Errorf("1st Log: got %s, want %s", got[0].Text, "ab")
+	}
+
+	if got[1].Text != "x" {
+		t.Errorf("2nd Log: got %s, want %s", got[1].Text, "x")
+	}
+}
+
+func TestFlushEmpties(t *testing.T) {
+	j := NewJoiner()
+	j.Add(LogLine{Stream: "stdout", Flag: 'P', Text: "a"})
+
+	first := j.Flush()
+	second := j.Flush()
+
+	// first must have 1 line
+	if len(first) != 1 {
+		t.Fatalf("first must have 1 line but got %v", len(first))
+	}
+
+	// second must have 0 lines
+	if len(second) != 0 {
+		t.Fatalf("second must have 0 lines but got %v", len(second))
+	}
+}
