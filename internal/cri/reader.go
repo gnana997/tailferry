@@ -14,39 +14,28 @@ import (
 // reason. The error is only for problems with r or out, never for a bad line.
 func ProcessLog(r io.Reader, out io.Writer, maxBytes int) (map[Reason]int, error) {
 	br := bufio.NewReader(r)
-	parseErrors := make(map[Reason]int)
-	j := NewJoiner(maxBytes)
+	p := NewProcessor(out, maxBytes)
 
 	for {
 		// ReadString can return text and an error together, for example when the
 		// last line has no newline. So use the text first, then check the error.
 		line, err := br.ReadString('\n')
 		if len(line) > 0 {
-			logLine, err := Parse([]byte(strings.TrimSuffix(line, "\n")))
+			err := p.HandleLine(strings.TrimSuffix(line, "\n"))
 			if err != nil {
-				var parseErr *ParseError
-				if errors.As(err, &parseErr) {
-					parseErrors[parseErr.Reason]++
-				}
-			} else if l, done := j.Add(logLine); done {
-				if err := writeLine(out, l); err != nil {
-					return parseErrors, err
-				}
+				return p.Skipped(), err
 			}
 		}
 		if errors.Is(err, io.EOF) {
 			// The file is finished, so the missing last pieces will never come.
-			for _, line := range j.Flush() {
-				if err := writeLine(out, line); err != nil {
-					return parseErrors, err
-				}
-			}
-			return parseErrors, nil
+			err := p.Close()
+			return p.Skipped(), err
 		}
 
 		if err != nil {
-			return parseErrors, fmt.Errorf("read line: %w", err)
+			return p.Skipped(), fmt.Errorf("read line: %w", err)
 		}
+
 	}
 }
 
