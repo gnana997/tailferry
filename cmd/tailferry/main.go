@@ -6,11 +6,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 
 	"github.com/gnana997/tailferry/internal/cri"
 )
 
+// version is replaced with the real version when a release is built.
 var version = "dev"
 
 func main() {
@@ -20,6 +23,9 @@ func main() {
 	}
 }
 
+// run is the whole program, without the parts that a test can't control.
+// Log lines go to out, and messages about them go to errOut, so that
+// "tailferry --file 0.log > app.txt" saves only the log lines.
 func run(args []string, out io.Writer, errOut io.Writer) error {
 
 	fs := flag.NewFlagSet("tailferry", flag.ContinueOnError)
@@ -58,8 +64,16 @@ func run(args []string, out io.Writer, errOut io.Writer) error {
 		return err
 	}
 
-	if skippedLines > 0 {
-		if _, err := fmt.Fprintf(errOut, "Skipped Lines: %d\n", skippedLines); err != nil {
+	// Go loops over a map in a random order, so sort the reasons first.
+	totalSkipped := 0
+	skippedGroupLog := ""
+	for _, reason := range slices.Sorted(maps.Keys(skippedLines)) {
+		totalSkipped += skippedLines[reason]
+		skippedGroupLog += fmt.Sprintf("\t%s: %d\n", reason, skippedLines[reason])
+	}
+
+	if totalSkipped > 0 {
+		if _, err := fmt.Fprintf(errOut, "Skipped Lines: %d\n%s", totalSkipped, skippedGroupLog); err != nil {
 			return err
 		}
 	}

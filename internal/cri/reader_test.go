@@ -3,6 +3,7 @@ package cri
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 )
@@ -22,7 +23,7 @@ this line is broken
 `
 
 	var out bytes.Buffer
-	skipped, err := ProcessLog(strings.NewReader(input), &out, 1024)
+	skippedLines, err := ProcessLog(strings.NewReader(input), &out, 1024)
 
 	// err must be nil
 	if err != nil {
@@ -30,8 +31,8 @@ this line is broken
 	}
 
 	// skipped must be 1
-	if skipped != 1 {
-		t.Errorf("Skipped Lines: got %d, want %d", skipped, 1)
+	if !maps.Equal(skippedLines, map[Reason]int{ReasonTime: 1}) {
+		t.Errorf("Skipped Lines: got %v, want %d", skippedLines, 1)
 	}
 
 	// out.String() must equal want

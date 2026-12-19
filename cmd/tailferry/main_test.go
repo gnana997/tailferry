@@ -98,7 +98,7 @@ func TestFile(t *testing.T) {
 		t.Errorf("out: got %q, want %q", out.String(), wantOut)
 	}
 
-	wantErrOut := "Skipped Lines: 1\n"
+	wantErrOut := "Skipped Lines: 1\n\tunknown_time_format: 1\n"
 	if errOut.String() != wantErrOut {
 		t.Errorf("errOut: got %q, want %q", errOut.String(), wantErrOut)
 	}
