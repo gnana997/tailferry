@@ -36,9 +36,13 @@ func FuzzProcessLog(f *testing.F) {
 	f.Add([]byte("broken\n2026-12-18T21:19:26.1Z stderr F oops"))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		skipped, err := ProcessLog(bytes.NewReader(data), io.Discard, 64)
+		skippedLines, err := ProcessLog(bytes.NewReader(data), io.Discard, 64)
 		if err != nil {
 			t.Errorf("ProcessLog returned an error: %v", err)
+		}
+		skipped := 0
+		for _, count := range skippedLines {
+			skipped += count
 		}
 		if lines := bytes.Count(data, []byte("\n")) + 1; skipped > lines {
 			t.Errorf("skipped %d lines, but there are only %d", skipped, lines)

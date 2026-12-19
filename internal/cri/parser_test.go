@@ -1,6 +1,7 @@
 package cri
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -78,20 +79,21 @@ func TestParse(t *testing.T) {
 // Lines that Parse must refuse with an error. It must never panic.
 func TestParseRejects(t *testing.T) {
 	tests := []struct {
-		name string
-		line string
+		name   string
+		line   string
+		reason Reason
 	}{
-		{name: "empty line", line: ""},
-		{name: "one word", line: "hello"},
-		{name: "time is not a time", line: "yesterday stdout F hi"},
-		{name: "nothing after the time", line: "2026-12-18T21:19:26Z"},
-		{name: "nothing after the stream", line: "2026-12-18T21:19:26Z stdout"},
-		{name: "flag is too long", line: "2026-12-18T21:19:26Z stdout FP hi"},
-		{name: "unknown stream", line: "2026-12-18T21:19:26Z banana F hi"},
-		{name: "unknown flag", line: "2026-12-18T21:19:26Z stdout X hi"},
-		{name: "two spaces before the stream", line: "2026-12-18T21:19:26Z  stdout F hi"},
-		{name: "two spaces before the flag", line: "2026-12-18T21:19:26Z stdout  F hi"},
-		{name: "flag is missing", line: "2026-12-18T21:19:26Z stdout   hi"},
+		{name: "empty line", line: "", reason: ReasonLogFormat},
+		{name: "one word", line: "hello", reason: ReasonLogFormat},
+		{name: "time is not a time", line: "yesterday stdout F hi", reason: ReasonTime},
+		{name: "nothing after the time", line: "2026-12-18T21:19:26Z", reason: ReasonLogFormat},
+		{name: "nothing after the stream", line: "2026-12-18T21:19:26Z stdout", reason: ReasonFlag},
+		{name: "flag is too long", line: "2026-12-18T21:19:26Z stdout FP hi", reason: ReasonFlag},
+		{name: "unknown stream", line: "2026-12-18T21:19:26Z banana F hi", reason: ReasonStream},
+		{name: "unknown flag", line: "2026-12-18T21:19:26Z stdout X hi", reason: ReasonFlag},
+		{name: "two spaces before the stream", line: "2026-12-18T21:19:26Z  stdout F hi", reason: ReasonStream},
+		{name: "two spaces before the flag", line: "2026-12-18T21:19:26Z stdout  F hi", reason: ReasonFlag},
+		{name: "flag is missing", line: "2026-12-18T21:19:26Z stdout   hi", reason: ReasonFlag},
 	}
 
 	for _, tt := range tests {
@@ -103,8 +105,14 @@ func TestParseRejects(t *testing.T) {
 				}
 			}()
 
-			if _, err := Parse([]byte(tt.line)); err == nil {
-				t.Errorf("Parse(%q) returned no error, want one", tt.line)
+			_, err := Parse([]byte(tt.line))
+
+			var parseErr *ParseError
+			if !errors.As(err, &parseErr) {
+				t.Fatalf("Parse(%q): got error %v, want a *ParseError", tt.line, err)
+			}
+			if parseErr.Reason != tt.reason {
+				t.Errorf("Parse(%q): got reason %q, want %q", tt.line, parseErr.Reason, tt.reason)
 			}
 		})
 	}
