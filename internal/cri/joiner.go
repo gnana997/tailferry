@@ -1,22 +1,24 @@
-// Package cri parses log lines in the format that Kubernetes
-// container runtimes write to disk.
 package cri
 
-import "slices"
+import (
+	"slices"
+)
 
 // Joiner puts split log lines back together.
 // It keeps unfinished text separately for each stream.
 type Joiner struct {
 	streamTable map[string]LogLine
+	maxBytes    int
 }
 
 // NewJoiner returns an empty Joiner, ready to use.
-func NewJoiner() *Joiner {
-	return &Joiner{streamTable: make(map[string]LogLine)}
+func NewJoiner(maxBytes int) *Joiner {
+	return &Joiner{streamTable: make(map[string]LogLine), maxBytes: maxBytes}
 }
 
-// Add takes the next parsed line. It returns the complete line and true,
-// or false if more pieces are still to come.
+// Add takes the next parsed line. It returns true when there is a line to
+// send: a complete one, or an unfinished one (Flag 'P') that reached the
+// size limit. It returns false if it is still waiting for more pieces.
 func (j *Joiner) Add(logLine LogLine) (LogLine, bool) {
 
 	val, ok := j.streamTable[logLine.Stream]
@@ -31,7 +33,7 @@ func (j *Joiner) Add(logLine LogLine) (LogLine, bool) {
 		j.streamTable[logLine.Stream] = logLine
 	}
 
-	if logLine.Flag == 'F' {
+	if logLine.Flag == 'F' || len(j.streamTable[logLine.Stream].Text) >= j.maxBytes {
 		logLine = j.streamTable[logLine.Stream]
 		delete(j.streamTable, logLine.Stream)
 		return logLine, true

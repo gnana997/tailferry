@@ -13,10 +13,10 @@ type joinerStep struct {
 }
 
 // runJoinerSteps sends all the steps, in order, to the same Joiner.
-func runJoinerSteps(t *testing.T, steps []joinerStep) {
+func runJoinerSteps(t *testing.T, steps []joinerStep, maxBytes int) {
 	t.Helper() // failures point at the test that called this, not at this function
 
-	j := NewJoiner()
+	j := NewJoiner(maxBytes)
 	for i, step := range steps {
 		got, done := j.Add(step.in)
 		if done != step.wantDone || got.Text != step.wantText {
@@ -45,7 +45,7 @@ func TestJoinerKeepsStreamsApart(t *testing.T) {
 			wantText: "hello",
 			wantDone: true,
 		},
-	})
+	}, 1024)
 }
 
 // After a joined line is sent, the next line must not contain its text.
@@ -68,7 +68,7 @@ func TestJoinerStartsFresh(t *testing.T) {
 			wantText: "new",
 			wantDone: true,
 		},
-	})
+	}, 1024)
 }
 
 func TestJoinerJoinsManyPieces(t *testing.T) {
@@ -90,13 +90,13 @@ func TestJoinerJoinsManyPieces(t *testing.T) {
 			wantText: "abc",
 			wantDone: true,
 		},
-	})
+	}, 1024)
 }
 
 func TestJoinerKeepsFirstTime(t *testing.T) {
 	start := time.Date(2026, 12, 18, 21, 19, 26, 0, time.UTC)
 
-	j := NewJoiner()
+	j := NewJoiner(1024)
 	j.Add(LogLine{Time: start, Stream: "stdout", Flag: 'P', Text: "hel"})
 	got, done := j.Add(LogLine{Time: start.Add(time.Second), Stream: "stdout", Flag: 'F', Text: "lo"})
 
@@ -116,7 +116,7 @@ func TestJoinerKeepsFirstTime(t *testing.T) {
 func TestFlushReturnsLeftovers(t *testing.T) {
 	start := time.Date(2026, 12, 18, 21, 19, 26, 0, time.UTC)
 
-	j := NewJoiner()
+	j := NewJoiner(1024)
 	j.Add(LogLine{Time: start, Stream: "stdout", Flag: 'P', Text: "a"})
 	j.Add(LogLine{Time: start.Add(1 * time.Second), Stream: "stderr", Flag: 'P', Text: "x"})
 	j.Add(LogLine{Time: start.Add(2 * time.Second), Stream: "stdout", Flag: 'P', Text: "b"})
@@ -125,7 +125,6 @@ func TestFlushReturnsLeftovers(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("got %d lines, want 2: %+v", len(got), got)
 	}
-	// check got[0].Text and got[1].Text
 
 	if got[0].Text != "ab" {
 		t.Errorf("1st Log: got %s, want %s", got[0].Text, "ab")
@@ -137,19 +136,39 @@ func TestFlushReturnsLeftovers(t *testing.T) {
 }
 
 func TestFlushEmpties(t *testing.T) {
-	j := NewJoiner()
+	j := NewJoiner(1024)
 	j.Add(LogLine{Stream: "stdout", Flag: 'P', Text: "a"})
 
 	first := j.Flush()
 	second := j.Flush()
 
-	// first must have 1 line
 	if len(first) != 1 {
 		t.Fatalf("first must have 1 line but got %v", len(first))
 	}
 
-	// second must have 0 lines
 	if len(second) != 0 {
 		t.Fatalf("second must have 0 lines but got %v", len(second))
 	}
+}
+
+func TestJoinerLimitsSize(t *testing.T) {
+	start := time.Date(2026, 12, 18, 21, 19, 26, 0, time.UTC)
+
+	runJoinerSteps(t, []joinerStep{
+		{
+			in:       LogLine{Time: start, Stream: "stdout", Flag: 'P', Text: "abc"},
+			wantText: "",
+			wantDone: false,
+		},
+		{
+			in:       LogLine{Time: start.Add(1 * time.Second), Stream: "stdout", Flag: 'P', Text: "def"},
+			wantText: "abcdef",
+			wantDone: true,
+		},
+		{
+			in:       LogLine{Time: start.Add(2 * time.Second), Stream: "stdout", Flag: 'F', Text: "gh"},
+			wantText: "gh",
+			wantDone: true,
+		},
+	}, 5)
 }
