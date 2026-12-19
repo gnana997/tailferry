@@ -80,25 +80,26 @@ func TestNoFile(t *testing.T) {
 }
 
 func TestFile(t *testing.T) {
-	var buf bytes.Buffer
-	var errOut bytes.Buffer
+	var out, errOut bytes.Buffer
 
+	content := "2026-12-19T15:26:28.932082613Z stdout F shop starting on port 8080\n" +
+		"this line is broken\n"
 	path := filepath.Join(t.TempDir(), "a.log")
-	if err := os.WriteFile(path, []byte("2026-12-19T15:26:28.932082613Z stdout F shop starting on port 8080\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	err := run([]string{"-file", path}, &buf, &errOut)
-
-	if err != nil {
-		t.Fatalf("should have no errors but got %v", err)
+	if err := run([]string{"-file", path}, &out, &errOut); err != nil {
+		t.Fatalf("run returned an error: %v", err)
 	}
 
-	if buf.Len() == 0 {
-		t.Fatalf("this should have a log but got 0")
+	wantOut := "2026-12-19T15:26:28.932082613Z stdout shop starting on port 8080\n"
+	if out.String() != wantOut {
+		t.Errorf("out: got %q, want %q", out.String(), wantOut)
 	}
 
-	if errOut.Len() != 0 {
-		t.Fatalf("this should have 0 logs")
+	wantErrOut := "Skipped Lines: 1\n"
+	if errOut.String() != wantErrOut {
+		t.Errorf("errOut: got %q, want %q", errOut.String(), wantErrOut)
 	}
 }
