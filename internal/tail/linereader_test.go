@@ -1,0 +1,55 @@
+package tail
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"testing"
+)
+
+func TestLineReaderKeepsHalfLines(t *testing.T) {
+	var file bytes.Buffer
+	lr := NewLineReader(&file)
+
+	steps := []struct {
+		write   string
+		want    string
+		wantErr error
+	}{
+		{write: "one\ntw", want: "one"},
+		{write: "", want: "", wantErr: io.EOF},
+		{write: "o\n", want: "two"},
+		{write: "three\n", want: "three"},
+	}
+
+	for i, step := range steps {
+		file.WriteString(step.write)
+		got, err := lr.Next()
+
+		if got != step.want {
+			t.Errorf("step-%d: got: %s, want: %s\n", i, got, step.want)
+		}
+
+		if !errors.Is(err, step.wantErr) {
+			t.Errorf("step-%d: got: %v, want: %v\n", i, err, step.wantErr)
+		}
+	}
+}
+
+func TestLineReaderReadsManyLines(t *testing.T) {
+	var file bytes.Buffer
+	lr := NewLineReader(&file)
+
+	file.WriteString("a\nb\nc\n")
+	for _, want := range []string{"a", "b", "c"} {
+		got, err := lr.Next()
+		if err != nil || got != want {
+			t.Errorf("got %q, %v, want %q, nil", got, err, want)
+		}
+	}
+
+	_, err := lr.Next()
+	if !errors.Is(err, io.EOF) {
+		t.Errorf("step-3: got: %v, want: %v\n", err, io.EOF)
+	}
+}

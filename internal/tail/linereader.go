@@ -1,0 +1,44 @@
+// Package tail follows log files as they grow.
+package tail
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+)
+
+// LineReader reads complete lines from a file that may still be growing.
+// It remembers a half-written line until the rest arrives.
+type LineReader struct {
+	br          *bufio.Reader
+	pendingLine string
+}
+
+// NewLineReader returns a LineReader that reads from r.
+func NewLineReader(r io.Reader) *LineReader {
+	return &LineReader{br: bufio.NewReader(r), pendingLine: ""}
+}
+
+// Next returns the next complete line, without its newline.
+//
+// io.EOF means there is no complete line yet, not that the file is finished.
+// Call Next again later, and it continues from the same place.
+func (lr *LineReader) Next() (string, error) {
+	line, err := lr.br.ReadString('\n')
+	lr.pendingLine += strings.TrimSuffix(line, "\n")
+
+	if errors.Is(err, io.EOF) {
+		return "", io.EOF
+	}
+
+	if err != nil {
+		return "", fmt.Errorf("read line: %w", err)
+	}
+
+	full := lr.pendingLine
+	lr.pendingLine = ""
+
+	return full, nil
+}
