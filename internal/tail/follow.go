@@ -4,16 +4,35 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"time"
 )
 
-// Follow calls handle for each complete line from r. At the end of the file it
-// waits and looks again, until ctx is cancelled.
-func Follow(ctx context.Context, r io.Reader, interval time.Duration, handle func(line string) error) error {
+// FollowFile calls handle for each complete line in the file at path. At the
+// end it waits for more, and after a rotation it moves to the new file. It
+// returns nil when ctx is cancelled.
+func FollowFile(ctx context.Context, path string, interval time.Duration, handle func(line string) error) error {
+	for ctx.Err() == nil {
+		if err := followOne(ctx, path, interval, handle); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func followOne(ctx context.Context, path string, interval time.Duration, handle func(line string) error) error {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	lr := NewLineReader(r)
+	hasRotated := false
+
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+
+	lr := NewLineReader(f)
 	for {
 
 		if ctx.Err() != nil {
@@ -21,15 +40,21 @@ func Follow(ctx context.Context, r io.Reader, interval time.Duration, handle fun
 		}
 
 		line, err := lr.Next()
-		if err != nil && !errors.Is(err, io.EOF) {
-			return err
-		}
-
 		if err == nil {
 			if err := handle(line); err != nil {
 				return err
 			}
 			continue
+		} else if errors.Is(err, io.EOF) {
+			if hasRotated {
+				return nil
+			}
+			hasRotated, err = rotated(f, path)
+			if err != nil {
+				return err
+			}
+		} else {
+			return err
 		}
 
 		select {

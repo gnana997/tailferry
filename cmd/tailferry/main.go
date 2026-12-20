@@ -61,16 +61,10 @@ func run(ctx context.Context, args []string, out io.Writer, errOut io.Writer) er
 		return errors.New("no log file given, use --file")
 	}
 
-	f, err := os.Open(*filePath)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
-
 	var skippedLines map[cri.Reason]int
 	if *followFlag {
 		p := cri.NewProcessor(out, 256*1024)
-		if err := tail.Follow(ctx, f, 250*time.Millisecond, p.HandleLine); err != nil {
+		if err := tail.FollowFile(ctx, *filePath, 250*time.Millisecond, p.HandleLine); err != nil {
 			return err
 		}
 		if err := p.Close(); err != nil {
@@ -78,6 +72,12 @@ func run(ctx context.Context, args []string, out io.Writer, errOut io.Writer) er
 		}
 		skippedLines = p.Skipped()
 	} else {
+		f, err := os.Open(*filePath)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+
 		skippedLines, err = cri.ProcessLog(f, out, 256*1024)
 		if err != nil {
 			return err
