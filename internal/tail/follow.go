@@ -46,7 +46,11 @@ func followOne(ctx context.Context, path string, interval time.Duration, handle 
 			}
 			continue
 		} else if errors.Is(err, io.EOF) {
-			if hasRotated {
+			hasShrunk, err := shrunk(f)
+			if err != nil {
+				return err
+			}
+			if hasShrunk || hasRotated {
 				return nil
 			}
 			hasRotated, err = rotated(f, path)

@@ -2,6 +2,7 @@ package tail
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 )
@@ -25,4 +26,23 @@ func rotated(f *os.File, path string) (bool, error) {
 
 	return !os.SameFile(pathStat, openFileStat), nil
 
+}
+
+// shrunk reports whether f is now smaller than what was already read from it.
+// Use it only at the end of the file, because the reader reads ahead
+func shrunk(f *os.File) (bool, error) {
+	fStat, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+
+	offset, err := f.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return false, err
+	}
+
+	if fStat.Size() < offset {
+		return true, nil
+	}
+	return false, nil
 }
