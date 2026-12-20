@@ -59,3 +59,8 @@ func (j *Joiner) Flush() []LogLine {
 
 	return left
 }
+
+// Empty reports whether no stream is waiting for more pieces.
+func (j *Joiner) Empty() bool {
+	return len(j.streamTable) == 0
+}
