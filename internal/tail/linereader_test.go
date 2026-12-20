@@ -53,3 +53,37 @@ func TestLineReaderReadsManyLines(t *testing.T) {
 		t.Errorf("step-3: got: %v, want: %v\n", err, io.EOF)
 	}
 }
+
+func TestLineReaderOffset(t *testing.T) {
+	var file bytes.Buffer
+	lr := NewLineReader(&file)
+
+	steps := []struct {
+		write      string
+		want       string
+		wantOffset int64
+		wantErr    error
+	}{
+		{write: "one\ntw", want: "one", wantOffset: 4},
+		{write: "", want: "", wantOffset: 4, wantErr: io.EOF},
+		{write: "o\n", want: "two", wantOffset: 8},
+		{write: "\n", want: "", wantOffset: 9},
+	}
+
+	for i, step := range steps {
+		file.WriteString(step.write)
+		got, err := lr.Next()
+
+		if got != step.want {
+			t.Errorf("Text step-%d: got: %q, want: %q\n", i, got, step.want)
+		}
+
+		if !errors.Is(err, step.wantErr) {
+			t.Errorf("Error step-%d: got: %v, want: %v\n", i, err, step.wantErr)
+		}
+
+		if lr.Offset() != step.wantOffset {
+			t.Errorf("Offset step-%d: got: %v, want:%v\n", i, lr.Offset(), step.wantOffset)
+		}
+	}
+}

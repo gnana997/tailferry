@@ -13,6 +13,7 @@ import (
 // It remembers a half-written line until the rest arrives.
 type LineReader struct {
 	br          *bufio.Reader
+	offset      int64
 	pendingLine string
 }
 
@@ -38,7 +39,13 @@ func (lr *LineReader) Next() (string, error) {
 	}
 
 	full := lr.pendingLine
+	lr.offset += int64(len(full)) + 1
 	lr.pendingLine = ""
-
 	return full, nil
+}
+
+// Offset returns how many bytes belong to the lines that Next has returned.
+// A half line isn't counted, so reading can start again from here.
+func (lr *LineReader) Offset() int64 {
+	return lr.offset
 }
