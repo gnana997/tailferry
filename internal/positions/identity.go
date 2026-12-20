@@ -9,12 +9,12 @@ import (
 	"syscall"
 )
 
-// headSize is how many bytes from the start of a file we keep to recognise it.
-const headSize = 64
+// HeadSize is how many bytes from the start of a file we keep to recognise it.
+const HeadSize = 64
 
 // At describes the open file f, with offset as the place to continue.
 func At(f *os.File, offset int64) (Position, error) {
-	head := make([]byte, headSize)
+	head := make([]byte, HeadSize)
 	fStat, err := f.Stat()
 	if err != nil {
 		return Position{}, err

@@ -5,11 +5,15 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/gnana997/tailferry/internal/positions"
 )
 
 func TestFollowReadsNewLines(t *testing.T) {
@@ -27,7 +31,7 @@ func TestFollowReadsNewLines(t *testing.T) {
 		var got []string
 		done := make(chan error, 1)
 		go func() {
-			done <- FollowFile(ctx, path, 250*time.Millisecond, func(line string) error {
+			done <- FollowFile(ctx, path, 250*time.Millisecond, func(line string, _ positions.Position) error {
 				got = append(got, line)
 				return nil
 			})
@@ -64,7 +68,7 @@ func TestFollowStopsWhileBusy(t *testing.T) {
 	defer cancel()
 
 	handled := 0
-	err := FollowFile(ctx, path, 250*time.Millisecond, func(string) error {
+	err := FollowFile(ctx, path, 250*time.Millisecond, func(_ string, _ positions.Position) error {
 		handled++
 		if handled == 5 {
 			cancel()
@@ -89,7 +93,7 @@ func TestFollowReturnsHandleError(t *testing.T) {
 
 	errDisk := errors.New("disk full")
 	handled := 0
-	err := FollowFile(ctx, path, 250*time.Millisecond, func(string) error {
+	err := FollowFile(ctx, path, 250*time.Millisecond, func(_ string, _ positions.Position) error {
 		handled++
 		if handled == 5 {
 			return errDisk
@@ -120,7 +124,7 @@ func TestFollowFileAfterRotation(t *testing.T) {
 		var got []string
 		done := make(chan error, 1)
 		go func() {
-			done <- FollowFile(ctx, path, 250*time.Millisecond, func(line string) error {
+			done <- FollowFile(ctx, path, 250*time.Millisecond, func(line string, _ positions.Position) error {
 				got = append(got, line)
 				return nil
 			})
@@ -180,7 +184,7 @@ func TestFollowFileReadsLateLines(t *testing.T) {
 		var got []string
 		done := make(chan error, 1)
 		go func() {
-			done <- FollowFile(ctx, path, 250*time.Millisecond, func(line string) error {
+			done <- FollowFile(ctx, path, 250*time.Millisecond, func(line string, _ positions.Position) error {
 				got = append(got, line)
 				return nil
 			})
@@ -241,7 +245,7 @@ func TestFollowFileAfterTruncate(t *testing.T) {
 		var got []string
 		done := make(chan error, 1)
 		go func() {
-			done <- FollowFile(ctx, path, 250*time.Millisecond, func(line string) error {
+			done <- FollowFile(ctx, path, 250*time.Millisecond, func(line string, _ positions.Position) error {
 				got = append(got, line)
 				return nil
 			})
@@ -270,6 +274,57 @@ func TestFollowFileAfterTruncate(t *testing.T) {
 		want := []string{"one", "two", "new"}
 		if !slices.Equal(got, want) {
 			t.Errorf("got %q, want %q", got, want)
+		}
+	})
+}
+
+// The file is empty when FollowFile opens it, like the log of a new container.
+// So the first bytes must be read again when the first lines arrive.
+func TestFollowFileReportsPositions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "0.log")
+		w, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = w.Close() }()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		var got []positions.Position
+		done := make(chan error, 1)
+		go func() {
+			done <- FollowFile(ctx, path, 250*time.Millisecond, func(_ string, pos positions.Position) error {
+				got = append(got, pos)
+				return nil
+			})
+		}()
+
+		time.Sleep(time.Second) // FollowFile has opened the empty file by now
+		if _, err := w.WriteString("one\ntwo\n"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("FollowFile returned an error: %v", err)
+		}
+
+		if len(got) != 2 {
+			t.Fatalf("got %d positions, want 2", len(got))
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inode := info.Sys().(*syscall.Stat_t).Ino
+		for i, wantOffset := range []int64{4, 8} {
+			want := positions.Position{Inode: inode, Head: []byte("one\ntwo\n"), Offset: wantOffset}
+			if !reflect.DeepEqual(got[i], want) {
+				t.Errorf("line %d: got %+v, want %+v", i+1, got[i], want)
+			}
 		}
 	})
 }
