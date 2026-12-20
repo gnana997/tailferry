@@ -56,3 +56,9 @@ func (p *Processor) Close() error {
 	}
 	return nil
 }
+
+// Idle reports whether no line is waiting for its last piece. Only then is it
+// safe to save the position, because after a crash those pieces would be lost.
+func (p *Processor) Idle() bool {
+	return p.j.Empty()
+}
