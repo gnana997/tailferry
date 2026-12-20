@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gnana997/tailferry/internal/cri"
+	"github.com/gnana997/tailferry/internal/positions"
 	"github.com/gnana997/tailferry/internal/tail"
 )
 
@@ -64,7 +65,9 @@ func run(ctx context.Context, args []string, out io.Writer, errOut io.Writer) er
 	var skippedLines map[cri.Reason]int
 	if *followFlag {
 		p := cri.NewProcessor(out, 256*1024)
-		if err := tail.FollowFile(ctx, *filePath, 250*time.Millisecond, p.HandleLine); err != nil {
+		if err := tail.FollowFile(ctx, *filePath, 250*time.Millisecond, func(line string, _ positions.Position) error {
+			return p.HandleLine(line)
+		}); err != nil {
 			return err
 		}
 		if err := p.Close(); err != nil {

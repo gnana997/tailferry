@@ -1,17 +1,20 @@
 package tail
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"os"
 	"time"
+
+	"github.com/gnana997/tailferry/internal/positions"
 )
 
 // FollowFile calls handle for each complete line in the file at path. At the
 // end it waits for more, and after a rotation it moves to the new file. It
 // returns nil when ctx is cancelled.
-func FollowFile(ctx context.Context, path string, interval time.Duration, handle func(line string) error) error {
+func FollowFile(ctx context.Context, path string, interval time.Duration, handle func(line string, pos positions.Position) error) error {
 	for ctx.Err() == nil {
 		if err := followOne(ctx, path, interval, handle); err != nil {
 			return err
@@ -20,7 +23,7 @@ func FollowFile(ctx context.Context, path string, interval time.Duration, handle
 	return nil
 }
 
-func followOne(ctx context.Context, path string, interval time.Duration, handle func(line string) error) error {
+func followOne(ctx context.Context, path string, interval time.Duration, handle func(line string, pos positions.Position) error) error {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -32,6 +35,11 @@ func followOne(ctx context.Context, path string, interval time.Duration, handle 
 	}
 	defer func() { _ = f.Close() }()
 
+	pos, err := positions.At(f, 0)
+	if err != nil {
+		return err
+	}
+
 	lr := NewLineReader(f)
 	for {
 
@@ -41,7 +49,21 @@ func followOne(ctx context.Context, path string, interval time.Duration, handle 
 
 		line, err := lr.Next()
 		if err == nil {
-			if err := handle(line); err != nil {
+			if len(pos.Head) < positions.HeadSize && int64(len(pos.Head)) < lr.Offset() {
+				currPos, err := positions.At(f, 0)
+				if err != nil {
+					return err
+				}
+				if !bytes.HasPrefix(currPos.Head, pos.Head) {
+					return nil
+				}
+				pos.Head = currPos.Head
+			}
+			if err := handle(line, positions.Position{
+				Inode:  pos.Inode,
+				Head:   pos.Head,
+				Offset: lr.Offset(),
+			}); err != nil {
 				return err
 			}
 			continue
