@@ -226,6 +226,54 @@ func TestFollowFileReadsLateLines(t *testing.T) {
 	})
 }
 
+func TestFollowFileAfterTruncate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "0.log")
+		w, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = w.Close() }()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		var got []string
+		done := make(chan error, 1)
+		go func() {
+			done <- FollowFile(ctx, path, 250*time.Millisecond, func(line string) error {
+				got = append(got, line)
+				return nil
+			})
+		}()
+
+		_, err = w.WriteString("one\ntwo\nhalf")
+		if err != nil {
+			t.Errorf("unable to write follow line: %q", err)
+		}
+		time.Sleep(time.Second)
+
+		if err := w.Truncate(0); err != nil {
+			t.Fatalf("truncating file failed")
+		}
+		_, err = w.WriteString("new\n")
+		if err != nil {
+			t.Errorf("unable to write follow line")
+		}
+		time.Sleep(time.Second)
+		cancel()
+
+		if err := <-done; err != nil {
+			t.Errorf("Follow returned an error: %v", err)
+		}
+
+		want := []string{"one", "two", "new"}
+		if !slices.Equal(got, want) {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	})
+}
+
 // writeManyLines creates a log file with n lines and returns its path.
 func writeManyLines(t *testing.T, n int) string {
 	t.Helper()
