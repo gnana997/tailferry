@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -104,9 +105,11 @@ func TestFile(t *testing.T) {
 		t.Errorf("out: got %q, want %q", out.String(), wantOut)
 	}
 
-	wantErrOut := "Skipped Lines: 1\n\tunknown_time_format: 1\n"
-	if errOut.String() != wantErrOut {
-		t.Errorf("errOut: got %q, want %q", errOut.String(), wantErrOut)
+	// errOut also holds a time, which changes on every run, so look for the
+	// part that matters.
+	wantLog := `level=WARN msg="skipped invalid lines" total=1 reasons.unknown_time_format=1`
+	if !strings.Contains(errOut.String(), wantLog) {
+		t.Errorf("errOut: got %q, want it to contain %q", errOut.String(), wantLog)
 	}
 }
 
@@ -156,9 +159,9 @@ func TestFollowReadsNewLines(t *testing.T) {
 			t.Errorf("out: got %q, want %q", out.String(), wantOut)
 		}
 
-		wantErrOut := "Skipped Lines: 1\n\tunknown_time_format: 1\n"
-		if errOut.String() != wantErrOut {
-			t.Errorf("errOut: got %q, want %q", errOut.String(), wantErrOut)
+		wantLog := `level=WARN msg="skipped invalid lines" total=1 reasons.unknown_time_format=1`
+		if !strings.Contains(errOut.String(), wantLog) {
+			t.Errorf("errOut: got %q, want it to contain %q", errOut.String(), wantLog)
 		}
 	})
 }
@@ -269,8 +272,9 @@ func TestFollowIgnoresBrokenPositions(t *testing.T) {
 		if got, want := r.out.String(), "2026-12-20T10:00:00.1Z stdout one\n"; got != want {
 			t.Errorf("out: got %q, want %q", got, want)
 		}
-		if !strings.Contains(r.errOut.String(), "ignoring "+posPath) {
-			t.Errorf("errOut: got %q, want a warning about %s", r.errOut.String(), posPath)
+		wantLog := `level=WARN msg="ignoring broken positions file, reading every log from the start" path=` + posPath
+		if !strings.Contains(r.errOut.String(), wantLog) {
+			t.Errorf("errOut: got %q, want it to contain %q", r.errOut.String(), wantLog)
 		}
 		checkSavedOffset(t, posPath, path, fileSize(t, path))
 	})
@@ -281,6 +285,75 @@ func TestPositionsNeedsFollow(t *testing.T) {
 	err := run(context.Background(), []string{"-file", path, "-positions", path + ".pos"}, io.Discard, io.Discard)
 	if err == nil {
 		t.Fatal("got no error, want one about --follow")
+	}
+}
+
+// With --log-format json, each message is one JSON object per line, which
+// tools like Loki can search by field.
+func TestLogFormatJSON(t *testing.T) {
+	content := "2026-12-19T15:26:28.932082613Z stdout F one\n" +
+		"this line is broken\n"
+	path := filepath.Join(t.TempDir(), "a.log")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var errOut bytes.Buffer
+	if err := run(context.Background(), []string{"-file", path, "-log-format", "json"}, io.Discard, &errOut); err != nil {
+		t.Fatalf("run returned an error: %v", err)
+	}
+
+	// Decode the message back, to check it is real JSON with the right fields.
+	var msg struct {
+		Level   string         `json:"level"`
+		Msg     string         `json:"msg"`
+		Total   int            `json:"total"`
+		Reasons map[string]int `json:"reasons"`
+	}
+	if err := json.Unmarshal(errOut.Bytes(), &msg); err != nil {
+		t.Fatalf("errOut is not one JSON object: %v\nerrOut: %s", err, errOut.String())
+	}
+	if msg.Level != "WARN" || msg.Msg != "skipped invalid lines" || msg.Total != 1 {
+		t.Errorf("got %+v, want a WARN \"skipped invalid lines\" with total 1", msg)
+	}
+	if msg.Reasons["unknown_time_format"] != 1 {
+		t.Errorf("reasons: got %v, want unknown_time_format: 1", msg.Reasons)
+	}
+}
+
+func TestUnknownLogFormat(t *testing.T) {
+	err := run(context.Background(), []string{"-file", "a.log", "-log-format", "xml"}, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "--log-format") {
+		t.Errorf("got %v, want an error about --log-format", err)
+	}
+}
+
+// Debug messages are only shown with --log-level debug.
+func TestLogLevel(t *testing.T) {
+	for _, tc := range []struct {
+		level     string
+		wantDebug bool
+	}{
+		{level: "info", wantDebug: false},
+		{level: "debug", wantDebug: true},
+	} {
+		t.Run(tc.level, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				dir := t.TempDir()
+				path := filepath.Join(dir, "a.log")
+				app := createLog(t, path)
+
+				r := startRun(t, "-file", path, "-follow", "-positions", filepath.Join(dir, "positions.json"), "-log-level", tc.level)
+				writeLog(t, app, "2026-12-20T10:00:00.1Z stdout F one\n")
+				time.Sleep(time.Second)
+				r.stop(t)
+
+				gotDebug := strings.Contains(r.errOut.String(), `level=DEBUG msg="saved positions on stop"`)
+				if gotDebug != tc.wantDebug {
+					t.Errorf("debug message shown: got %v, want %v\nerrOut:\n%s", gotDebug, tc.wantDebug, r.errOut.String())
+				}
+			})
+		})
 	}
 }
 

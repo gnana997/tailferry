@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"time"
 
@@ -13,10 +14,13 @@ import (
 
 // FollowFile calls handle for each complete line in the file at path. At the
 // end it waits for more, and after a rotation it moves to the new file. It
-// returns nil when ctx is cancelled.
-func FollowFile(ctx context.Context, path string, interval time.Duration, start positions.Position, handle func(line string, pos positions.Position) error) error {
+// returns nil when ctx is cancelled. Rotations and other events that the caller
+// can't see are reported to logger.
+func FollowFile(ctx context.Context, logger *slog.Logger, path string, interval time.Duration, start positions.Position, handle func(line string, pos positions.Position) error) error {
+	// Every message from here on says which file it is about.
+	logger = logger.With("path", path)
 	for ctx.Err() == nil {
-		if err := followOne(ctx, path, interval, start, handle); err != nil {
+		if err := followOne(ctx, logger, path, interval, start, handle); err != nil {
 			return err
 		}
 		start = positions.Position{}
@@ -24,7 +28,7 @@ func FollowFile(ctx context.Context, path string, interval time.Duration, start 
 	return nil
 }
 
-func followOne(ctx context.Context, path string, interval time.Duration, start positions.Position, handle func(line string, pos positions.Position) error) error {
+func followOne(ctx context.Context, logger *slog.Logger, path string, interval time.Duration, start positions.Position, handle func(line string, pos positions.Position) error) error {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -45,6 +49,12 @@ func followOne(ctx context.Context, path string, interval time.Duration, start p
 	if err != nil {
 		return err
 	}
+	// Inode 0 means there was no saved position, so there is nothing to warn about.
+	if start.Inode != 0 && startAt == 0 && start.Offset > 0 {
+		logger.Warn("saved position is for another file, reading from the start",
+			"saved_inode", start.Inode, "saved_offset", start.Offset, "inode", pos.Inode)
+	}
+	logger.Info("reading file", "inode", pos.Inode, "offset", startAt)
 
 	_, err = f.Seek(startAt, io.SeekStart)
 	if err != nil {
@@ -83,7 +93,12 @@ func followOne(ctx context.Context, path string, interval time.Duration, start p
 			if err != nil {
 				return err
 			}
-			if hasShrunk || hasRotated {
+			if hasShrunk {
+				logger.Warn("file got shorter, reading it again from the start", "inode", pos.Inode)
+				return nil
+			}
+			if hasRotated {
+				logger.Info("finished the rotated file, moving to the new one", "old_inode", pos.Inode, "offset", lr.Offset())
 				return nil
 			}
 			hasRotated, err = rotated(f, path)
