@@ -111,3 +111,53 @@ func checkStart(t *testing.T, step string, saved Position, path string, want int
 		t.Errorf("%s: start at %d, want %d", step, got, want)
 	}
 }
+
+// Matches follows the file, not its name: a renamed file still matches, and
+// a new file with the same text doesn't.
+func TestMatches(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "0.log")
+	app := createLog(t, path)
+	appendText(t, app, "one\n")
+	saved := savePosition(t, path, 4)
+
+	checkMatches(t, "nothing changed", saved, path, true)
+
+	appendText(t, app, "two\n")
+	checkMatches(t, "the file has grown", saved, path, true)
+
+	rotated := filepath.Join(dir, "0.log.20261221-100000")
+	if err := os.Rename(path, rotated); err != nil {
+		t.Fatal(err)
+	}
+	checkMatches(t, "renamed by a rotation", saved, rotated, true)
+
+	createLog(t, path)
+	if err := os.WriteFile(path, []byte("one\ntwo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkMatches(t, "new file, same text", saved, path, false)
+
+	emptyLog(t, app)
+	appendText(t, app, "other\n")
+	checkMatches(t, "emptied and written again", saved, rotated, false)
+
+	checkMatches(t, "nothing saved", Position{}, path, false)
+}
+
+func checkMatches(t *testing.T, step string, saved Position, path string, want bool) {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+
+	got, err := saved.Matches(f)
+	if err != nil {
+		t.Fatalf("%s: Matches returned an error: %v", step, err)
+	}
+	if got != want {
+		t.Errorf("%s: Matches = %v, want %v", step, got, want)
+	}
+}

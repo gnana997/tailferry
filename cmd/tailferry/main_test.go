@@ -252,6 +252,40 @@ func TestFollowContinuesAfterRestart(t *testing.T) {
 	})
 }
 
+// The log was rotated while tailferry was stopped. The restart sends the rest
+// of the rotated file first, then the new file: every line once, in order.
+func TestFollowCatchesUpAfterRestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "0.log")
+		posPath := filepath.Join(dir, "positions.json")
+		app := createLog(t, path)
+
+		first := startRun(t, "-file", path, "-follow", "-positions", posPath)
+		writeLog(t, app, "2026-12-20T10:00:00.1Z stdout F one\n")
+		time.Sleep(time.Second)
+		first.stop(t)
+
+		// While stopped: "two" goes into the file that is then rotated away.
+		writeLog(t, app, "2026-12-20T10:00:01.1Z stdout F two\n")
+		if err := os.Rename(path, path+".20261220-100002"); err != nil {
+			t.Fatal(err)
+		}
+		app = createLog(t, path)
+		writeLog(t, app, "2026-12-20T10:00:03.1Z stdout F three\n")
+
+		second := startRun(t, "-file", path, "-follow", "-positions", posPath)
+		time.Sleep(time.Second)
+		second.stop(t)
+
+		want := "2026-12-20T10:00:01.1Z stdout two\n" +
+			"2026-12-20T10:00:03.1Z stdout three\n"
+		if got := second.out.String(); got != want {
+			t.Errorf("second run: got %q, want %q", got, want)
+		}
+	})
+}
+
 // A broken positions file is reported and ignored: sending lines twice is
 // better than not sending them at all.
 func TestFollowIgnoresBrokenPositions(t *testing.T) {
