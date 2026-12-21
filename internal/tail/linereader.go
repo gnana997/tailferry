@@ -17,9 +17,11 @@ type LineReader struct {
 	pendingLine string
 }
 
-// NewLineReader returns a LineReader that reads from r.
-func NewLineReader(r io.Reader) *LineReader {
-	return &LineReader{br: bufio.NewReader(r), pendingLine: ""}
+// NewLineReader returns a LineReader that reads from r from offset. offset
+// is where r starts in the file, so Offset counts from there.
+// The caller must already have moved r to offset.
+func NewLineReader(r io.Reader, offset int64) *LineReader {
+	return &LineReader{br: bufio.NewReader(r), pendingLine: "", offset: offset}
 }
 
 // Next returns the next complete line, without its newline.

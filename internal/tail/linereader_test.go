@@ -9,7 +9,7 @@ import (
 
 func TestLineReaderKeepsHalfLines(t *testing.T) {
 	var file bytes.Buffer
-	lr := NewLineReader(&file)
+	lr := NewLineReader(&file, 0)
 
 	steps := []struct {
 		write   string
@@ -38,7 +38,7 @@ func TestLineReaderKeepsHalfLines(t *testing.T) {
 
 func TestLineReaderReadsManyLines(t *testing.T) {
 	var file bytes.Buffer
-	lr := NewLineReader(&file)
+	lr := NewLineReader(&file, 0)
 
 	file.WriteString("a\nb\nc\n")
 	for _, want := range []string{"a", "b", "c"} {
@@ -56,7 +56,7 @@ func TestLineReaderReadsManyLines(t *testing.T) {
 
 func TestLineReaderOffset(t *testing.T) {
 	var file bytes.Buffer
-	lr := NewLineReader(&file)
+	lr := NewLineReader(&file, 0)
 
 	steps := []struct {
 		write      string
@@ -85,5 +85,28 @@ func TestLineReaderOffset(t *testing.T) {
 		if lr.Offset() != step.wantOffset {
 			t.Errorf("Offset step-%d: got: %v, want:%v\n", i, lr.Offset(), step.wantOffset)
 		}
+	}
+}
+
+// After a restart the reader starts in the middle of the file, so Offset
+// counts from there and not from 0.
+func TestLineReaderStartsCountingAtOffset(t *testing.T) {
+	var file bytes.Buffer
+	lr := NewLineReader(&file, 100)
+
+	if got := lr.Offset(); got != 100 {
+		t.Errorf("before reading: got offset %d, want 100", got)
+	}
+
+	file.WriteString("hi\n")
+	line, err := lr.Next()
+	if err != nil {
+		t.Fatalf("Next: %v", err)
+	}
+	if line != "hi" {
+		t.Errorf("got line %q, want %q", line, "hi")
+	}
+	if got := lr.Offset(); got != 103 {
+		t.Errorf("after one line: got offset %d, want 103", got)
 	}
 }

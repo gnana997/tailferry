@@ -14,16 +14,17 @@ import (
 // FollowFile calls handle for each complete line in the file at path. At the
 // end it waits for more, and after a rotation it moves to the new file. It
 // returns nil when ctx is cancelled.
-func FollowFile(ctx context.Context, path string, interval time.Duration, handle func(line string, pos positions.Position) error) error {
+func FollowFile(ctx context.Context, path string, interval time.Duration, start positions.Position, handle func(line string, pos positions.Position) error) error {
 	for ctx.Err() == nil {
-		if err := followOne(ctx, path, interval, handle); err != nil {
+		if err := followOne(ctx, path, interval, start, handle); err != nil {
 			return err
 		}
+		start = positions.Position{}
 	}
 	return nil
 }
 
-func followOne(ctx context.Context, path string, interval time.Duration, handle func(line string, pos positions.Position) error) error {
+func followOne(ctx context.Context, path string, interval time.Duration, start positions.Position, handle func(line string, pos positions.Position) error) error {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -40,7 +41,17 @@ func followOne(ctx context.Context, path string, interval time.Duration, handle 
 		return err
 	}
 
-	lr := NewLineReader(f)
+	startAt, err := start.StartIn(f)
+	if err != nil {
+		return err
+	}
+
+	_, err = f.Seek(startAt, io.SeekStart)
+	if err != nil {
+		return err
+	}
+
+	lr := NewLineReader(f, startAt)
 	for {
 
 		if ctx.Err() != nil {

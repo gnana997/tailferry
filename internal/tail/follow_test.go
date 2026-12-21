@@ -31,7 +31,7 @@ func TestFollowReadsNewLines(t *testing.T) {
 		var got []string
 		done := make(chan error, 1)
 		go func() {
-			done <- FollowFile(ctx, path, 250*time.Millisecond, func(line string, _ positions.Position) error {
+			done <- FollowFile(ctx, path, 250*time.Millisecond, positions.Position{}, func(line string, _ positions.Position) error {
 				got = append(got, line)
 				return nil
 			})
@@ -68,7 +68,7 @@ func TestFollowStopsWhileBusy(t *testing.T) {
 	defer cancel()
 
 	handled := 0
-	err := FollowFile(ctx, path, 250*time.Millisecond, func(_ string, _ positions.Position) error {
+	err := FollowFile(ctx, path, 250*time.Millisecond, positions.Position{}, func(_ string, _ positions.Position) error {
 		handled++
 		if handled == 5 {
 			cancel()
@@ -93,7 +93,7 @@ func TestFollowReturnsHandleError(t *testing.T) {
 
 	errDisk := errors.New("disk full")
 	handled := 0
-	err := FollowFile(ctx, path, 250*time.Millisecond, func(_ string, _ positions.Position) error {
+	err := FollowFile(ctx, path, 250*time.Millisecond, positions.Position{}, func(_ string, _ positions.Position) error {
 		handled++
 		if handled == 5 {
 			return errDisk
@@ -124,7 +124,7 @@ func TestFollowFileAfterRotation(t *testing.T) {
 		var got []string
 		done := make(chan error, 1)
 		go func() {
-			done <- FollowFile(ctx, path, 250*time.Millisecond, func(line string, _ positions.Position) error {
+			done <- FollowFile(ctx, path, 250*time.Millisecond, positions.Position{}, func(line string, _ positions.Position) error {
 				got = append(got, line)
 				return nil
 			})
@@ -184,7 +184,7 @@ func TestFollowFileReadsLateLines(t *testing.T) {
 		var got []string
 		done := make(chan error, 1)
 		go func() {
-			done <- FollowFile(ctx, path, 250*time.Millisecond, func(line string, _ positions.Position) error {
+			done <- FollowFile(ctx, path, 250*time.Millisecond, positions.Position{}, func(line string, _ positions.Position) error {
 				got = append(got, line)
 				return nil
 			})
@@ -245,7 +245,7 @@ func TestFollowFileAfterTruncate(t *testing.T) {
 		var got []string
 		done := make(chan error, 1)
 		go func() {
-			done <- FollowFile(ctx, path, 250*time.Millisecond, func(line string, _ positions.Position) error {
+			done <- FollowFile(ctx, path, 250*time.Millisecond, positions.Position{}, func(line string, _ positions.Position) error {
 				got = append(got, line)
 				return nil
 			})
@@ -295,7 +295,7 @@ func TestFollowFileReportsPositions(t *testing.T) {
 		var got []positions.Position
 		done := make(chan error, 1)
 		go func() {
-			done <- FollowFile(ctx, path, 250*time.Millisecond, func(_ string, pos positions.Position) error {
+			done <- FollowFile(ctx, path, 250*time.Millisecond, positions.Position{}, func(_ string, pos positions.Position) error {
 				got = append(got, pos)
 				return nil
 			})
@@ -337,4 +337,138 @@ func writeManyLines(t *testing.T, n int) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// A restart: the saved position says the first line was already sent.
+func TestFollowFileResumes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "0.log")
+		writeFile(t, path, "one\ntwo\n")
+		start := savedAt(t, path, 4)
+
+		lines, offsets := followAWhile(t, path, start, nil)
+
+		checkLines(t, lines, offsets, []string{"two"}, []int64{8})
+	})
+}
+
+// The file was rotated while tailferry was stopped, so the saved position
+// belongs to the old file and the new one must be read from the start.
+func TestFollowFileIgnoresPositionOfOtherFile(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "0.log")
+		writeFile(t, path, "one\ntwo\n")
+		start := savedAt(t, path, 4)
+		rotate(t, path, "alpha\nbeta\n")
+
+		lines, offsets := followAWhile(t, path, start, nil)
+
+		checkLines(t, lines, offsets, []string{"alpha", "beta"}, []int64{6, 11})
+	})
+}
+
+// The saved position is used for the first file only. The file after a
+// rotation is new, so it is read from the start.
+func TestFollowFileResumesThenRotates(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "0.log")
+		writeFile(t, path, "one\ntwo\n")
+		start := savedAt(t, path, 4)
+
+		lines, offsets := followAWhile(t, path, start, func() {
+			rotate(t, path, "alpha\nbeta\n")
+		})
+
+		checkLines(t, lines, offsets, []string{"two", "alpha", "beta"}, []int64{8, 6, 11})
+	})
+}
+
+// A saved offset past the end can't be right for this file, so it is read
+// from the start instead.
+func TestFollowFileIgnoresOffsetPastEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "0.log")
+		writeFile(t, path, "short\n")
+		start := savedAt(t, path, 100)
+
+		lines, offsets := followAWhile(t, path, start, nil)
+
+		checkLines(t, lines, offsets, []string{"short"}, []int64{6})
+	})
+}
+
+// followAWhile follows path from start for two (fake) seconds. Halfway, it
+// calls during, if given. It returns each line with the offset FollowFile
+// reported for it. Call it inside synctest.Test.
+func followAWhile(t *testing.T, path string, start positions.Position, during func()) ([]string, []int64) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var lines []string
+	var offsets []int64
+	done := make(chan error, 1)
+	go func() {
+		done <- FollowFile(ctx, path, 250*time.Millisecond, start, func(line string, pos positions.Position) error {
+			lines = append(lines, line)
+			offsets = append(offsets, pos.Offset)
+			return nil
+		})
+	}()
+
+	time.Sleep(time.Second)
+	if during != nil {
+		during()
+	}
+	time.Sleep(time.Second)
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("FollowFile returned an error: %v", err)
+	}
+	return lines, offsets
+}
+
+// savedAt returns the position tailferry would have saved for path after
+// sending offset bytes.
+func savedAt(t *testing.T, path string, offset int64) positions.Position {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+
+	pos, err := positions.At(f, offset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pos
+}
+
+// rotate moves path aside and writes a new file with text in its place,
+// the way the kubelet rotates a container log.
+func rotate(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, path, text)
+}
+
+func writeFile(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkLines(t *testing.T, lines []string, offsets []int64, wantLines []string, wantOffsets []int64) {
+	t.Helper()
+	if !slices.Equal(lines, wantLines) {
+		t.Errorf("lines: got %q, want %q", lines, wantLines)
+	}
+	if !slices.Equal(offsets, wantOffsets) {
+		t.Errorf("offsets: got %v, want %v", offsets, wantOffsets)
+	}
 }
