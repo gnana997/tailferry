@@ -67,5 +67,9 @@ func Load(path string) (map[string]Position, error) {
 		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 
+	if all == nil {
+		return make(map[string]Position), nil
+	}
+
 	return all, nil
 }

@@ -3,13 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/gnana997/tailferry/internal/positions"
 )
 
 func TestVersion(t *testing.T) {
@@ -164,5 +168,182 @@ func writeLog(t *testing.T, w io.Writer, text string) {
 	t.Helper()
 	if _, err := io.WriteString(w, text); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// On stop, the positions file says how far the log was read.
+func TestFollowSavesPositionsOnStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "a.log")
+		posPath := filepath.Join(dir, "positions.json")
+		app := createLog(t, path)
+
+		r := startRun(t, "-file", path, "-follow", "-positions", posPath)
+		writeLog(t, app, "2026-12-20T10:00:00.1Z stdout F one\n")
+		time.Sleep(time.Second)
+		r.stop(t)
+
+		checkSavedOffset(t, posPath, path, fileSize(t, path))
+	})
+}
+
+// While running, it saves every 5 seconds, but only when no half message is
+// waiting. Otherwise a crash would lose the half that was never written.
+func TestFollowSavesOnlyWhenIdle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "a.log")
+		posPath := filepath.Join(dir, "positions.json")
+		app := createLog(t, path)
+
+		r := startRun(t, "-file", path, "-follow", "-positions", posPath)
+		writeLog(t, app, "2026-12-20T10:00:00.1Z stdout F one\n")
+		time.Sleep(6 * time.Second)
+
+		// 6 seconds have passed, but this message isn't finished, so no save.
+		writeLog(t, app, "2026-12-20T10:00:01.1Z stdout P half\n")
+		time.Sleep(time.Second)
+		if _, err := os.Stat(posPath); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("positions saved while a half message was waiting (stat: %v)", err)
+		}
+
+		// Now the message is complete, so it saves without waiting for stop.
+		writeLog(t, app, "2026-12-20T10:00:01.1Z stdout F done\n")
+		time.Sleep(time.Second)
+		checkSavedOffset(t, posPath, path, fileSize(t, path))
+
+		r.stop(t)
+	})
+}
+
+// A restart continues where the last run stopped, so no line is sent twice.
+func TestFollowContinuesAfterRestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "a.log")
+		posPath := filepath.Join(dir, "positions.json")
+		app := createLog(t, path)
+
+		first := startRun(t, "-file", path, "-follow", "-positions", posPath)
+		writeLog(t, app, "2026-12-20T10:00:00.1Z stdout F one\n")
+		time.Sleep(time.Second)
+		first.stop(t)
+
+		// The app keeps writing while tailferry is stopped.
+		writeLog(t, app, "2026-12-20T10:00:01.1Z stdout F two\n")
+
+		second := startRun(t, "-file", path, "-follow", "-positions", posPath)
+		writeLog(t, app, "2026-12-20T10:00:02.1Z stdout F three\n")
+		time.Sleep(time.Second)
+		second.stop(t)
+
+		if got, want := first.out.String(), "2026-12-20T10:00:00.1Z stdout one\n"; got != want {
+			t.Errorf("first run: got %q, want %q", got, want)
+		}
+		want := "2026-12-20T10:00:01.1Z stdout two\n" +
+			"2026-12-20T10:00:02.1Z stdout three\n"
+		if got := second.out.String(); got != want {
+			t.Errorf("second run: got %q, want %q", got, want)
+		}
+	})
+}
+
+// A broken positions file is reported and ignored: sending lines twice is
+// better than not sending them at all.
+func TestFollowIgnoresBrokenPositions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "a.log")
+		posPath := filepath.Join(dir, "positions.json")
+		app := createLog(t, path)
+		writeLog(t, app, "2026-12-20T10:00:00.1Z stdout F one\n")
+		if err := os.WriteFile(posPath, []byte("not json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		r := startRun(t, "-file", path, "-follow", "-positions", posPath)
+		time.Sleep(time.Second)
+		r.stop(t)
+
+		if got, want := r.out.String(), "2026-12-20T10:00:00.1Z stdout one\n"; got != want {
+			t.Errorf("out: got %q, want %q", got, want)
+		}
+		if !strings.Contains(r.errOut.String(), "ignoring "+posPath) {
+			t.Errorf("errOut: got %q, want a warning about %s", r.errOut.String(), posPath)
+		}
+		checkSavedOffset(t, posPath, path, fileSize(t, path))
+	})
+}
+
+func TestPositionsNeedsFollow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.log")
+	err := run(context.Background(), []string{"-file", path, "-positions", path + ".pos"}, io.Discard, io.Discard)
+	if err == nil {
+		t.Fatal("got no error, want one about --follow")
+	}
+}
+
+// running is a run started in the background by startRun.
+type running struct {
+	cancel      context.CancelFunc
+	done        chan error
+	out, errOut bytes.Buffer
+}
+
+// startRun starts run with args in its own goroutine, like TestFollowReadsNewLines
+// does. Call stop before reading out or errOut.
+func startRun(t *testing.T, args ...string) *running {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	r := &running{cancel: cancel, done: make(chan error, 1)}
+	go func() {
+		r.done <- run(ctx, args, &r.out, &r.errOut)
+	}()
+	return r
+}
+
+// stop does what Ctrl-C does and waits until run has ended.
+func (r *running) stop(t *testing.T) {
+	t.Helper()
+	r.cancel()
+	if err := <-r.done; err != nil {
+		t.Fatalf("run returned an error: %v", err)
+	}
+}
+
+// createLog creates an empty log file that the test can append to.
+func createLog(t *testing.T, path string) *os.File {
+	t.Helper()
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	return f
+}
+
+func fileSize(t *testing.T, path string) int64 {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Size()
+}
+
+// checkSavedOffset loads the positions file and checks the offset for logPath.
+func checkSavedOffset(t *testing.T, posPath, logPath string, want int64) {
+	t.Helper()
+	saved, err := positions.Load(posPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pos, ok := saved[logPath]
+	if !ok {
+		t.Fatalf("no position saved for %s (saved: %v)", logPath, saved)
+	}
+	if pos.Offset != want {
+		t.Errorf("saved offset: got %d, want %d", pos.Offset, want)
 	}
 }
