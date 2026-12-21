@@ -64,3 +64,20 @@ func TestLoadPermissionError(t *testing.T) {
 		t.Errorf("Load failed: %v", err)
 	}
 }
+
+func TestLoadNullFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "positions.json")
+
+	if err := os.WriteFile(path, []byte("null"), 0o600); err != nil {
+		t.Fatalf("Creating positions file failed %v", err)
+	}
+
+	all, err := Load(path)
+	if err != nil {
+		t.Errorf("Load failed: %v", err)
+	}
+
+	if all == nil {
+		t.Fatalf("Load returned a nil map; adding to it would panic")
+	}
+}
