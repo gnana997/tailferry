@@ -95,7 +95,10 @@ func run(ctx context.Context, args []string, out io.Writer, errOut io.Writer) er
 			if err := p.HandleLine(line); err != nil {
 				return err
 			}
-			saved[*filePath] = pos
+
+			if p.Idle() {
+				saved[*filePath] = pos
+			}
 
 			// Save only when no half message is waiting in the joiner. Then
 			// everything up to pos has really been written to out.
@@ -112,16 +115,17 @@ func run(ctx context.Context, args []string, out io.Writer, errOut io.Writer) er
 			return err
 		}
 
-		// Close writes the half messages that are still waiting. Only after
-		// that has worked is everything up to the last position written.
-		if err := p.Close(); err != nil {
-			return err
-		}
 		if *positionsPath != "" {
 			if err := positions.Save(*positionsPath, saved); err != nil {
 				return err
 			}
 			logger.Debug("saved positions on stop", "path", *positionsPath, "offset", saved[*filePath].Offset)
+		} else {
+			// Close writes the half messages that are still waiting. Only after
+			// that has worked is everything up to the last position written.
+			if err := p.Close(); err != nil {
+				return err
+			}
 		}
 		skippedLines = p.Skipped()
 	} else {

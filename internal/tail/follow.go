@@ -23,20 +23,34 @@ func FollowFile(ctx context.Context, logger *slog.Logger, path string, interval 
 	// Every message from here on says which file it is about.
 	logger = logger.With("path", path)
 
-	start, err := catchUp(ctx, logger, path, start, handle)
-	if err != nil {
-		return err
-	}
+	// catchUp and followOne take turns. followOne says where it stopped, and
+	// catchUp reads every rotated file newer than that before path is followed
+	// again. So no rotated file is skipped, however many rotations happen
+	// between two looks at path.
+	var err error
 	for ctx.Err() == nil {
-		if err := followOne(ctx, logger, path, interval, start, handle); err != nil {
+		start, err = catchUp(ctx, logger, path, start, handle)
+		if err != nil {
 			return err
 		}
-		start = positions.Position{}
+		start, err = followOne(ctx, logger, path, interval, start, handle)
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-func followOne(ctx context.Context, logger *slog.Logger, path string, interval time.Duration, start positions.Position, handle func(line string, pos positions.Position) error) error {
+// followOne follows the file at path from start until it is rotated away,
+// replaced or shrunk, or ctx is cancelled. It returns the position catchUp
+// should continue from:
+//
+//   - path was rotated: where reading stopped in the old file, so catchUp
+//     reads the rotated files newer than it;
+//   - path wasn't the file of start when opened (it was rotated just
+//     before): start itself, so catchUp finds where that file went;
+//   - otherwise the zero Position: nothing to catch up, read path from 0.
+func followOne(ctx context.Context, logger *slog.Logger, path string, interval time.Duration, start positions.Position, handle func(line string, pos positions.Position) error) (positions.Position, error) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
@@ -44,22 +58,35 @@ func followOne(ctx context.Context, logger *slog.Logger, path string, interval t
 
 	f, err := os.Open(path)
 	if err != nil {
-		return err
+		return positions.Position{}, err
 	}
 	defer func() { _ = f.Close() }()
 
 	pos, err := positions.At(f, 0)
 	if err != nil {
-		return err
+		return positions.Position{}, err
+	}
+
+	// catchUp found that path was the file of start, but the kubelet may have
+	// rotated it before the Open above. Then start's file is a rotated file
+	// now, and catchUp must read it.
+	if start.Inode != 0 {
+		same, err := start.Matches(f)
+		if err != nil {
+			return positions.Position{}, err
+		}
+		if !same {
+			return start, nil
+		}
 	}
 
 	startAt, err := start.StartIn(f)
 	if err != nil {
-		return err
+		return positions.Position{}, err
 	}
 	// Inode 0 means there was no saved position, so there is nothing to warn
-	// about. catchUp already handled a rotation, so this is a file that got
-	// shorter while tailferry was stopped.
+	// about. The file is the right one (checked above), so it got shorter
+	// while tailferry was stopped.
 	if start.Inode != 0 && startAt == 0 && start.Offset > 0 {
 		logger.Warn("saved position doesn't fit the file any more, reading from the start",
 			"saved_inode", start.Inode, "saved_offset", start.Offset, "inode", pos.Inode)
@@ -68,14 +95,14 @@ func followOne(ctx context.Context, logger *slog.Logger, path string, interval t
 
 	_, err = f.Seek(startAt, io.SeekStart)
 	if err != nil {
-		return err
+		return positions.Position{}, err
 	}
 
 	lr := NewLineReader(f, startAt)
 	for {
 
 		if ctx.Err() != nil {
-			return nil
+			return positions.Position{}, nil
 		}
 
 		line, err := lr.Next()
@@ -83,45 +110,47 @@ func followOne(ctx context.Context, logger *slog.Logger, path string, interval t
 			if len(pos.Head) < positions.HeadSize && int64(len(pos.Head)) < lr.Offset() {
 				currPos, err := positions.At(f, 0)
 				if err != nil {
-					return err
+					return positions.Position{}, err
 				}
+				// Different first bytes: the file was emptied and written
+				// again, so read it from the start. Nothing to catch up.
 				if !bytes.HasPrefix(currPos.Head, pos.Head) {
-					return nil
+					return positions.Position{}, nil
 				}
 				pos.Head = currPos.Head
 			}
-			if err := handle(line, positions.Position{
-				Inode:  pos.Inode,
-				Head:   pos.Head,
-				Offset: lr.Offset(),
-			}); err != nil {
-				return err
+			pos.Offset = lr.Offset()
+			if err := handle(line, pos); err != nil {
+				return positions.Position{}, err
 			}
 			continue
 		} else if errors.Is(err, io.EOF) {
 			hasShrunk, err := shrunk(f)
 			if err != nil {
-				return err
+				return positions.Position{}, err
 			}
 			if hasShrunk {
 				logger.Warn("file got shorter, reading it again from the start", "inode", pos.Inode)
-				return nil
+				return positions.Position{}, nil
 			}
 			if hasRotated {
 				logger.Info("finished the rotated file, moving to the new one", "old_inode", pos.Inode, "offset", lr.Offset())
-				return nil
+				// pos.Offset is only set after a line; this file may have had
+				// none since start.
+				pos.Offset = lr.Offset()
+				return pos, nil
 			}
 			hasRotated, err = rotated(f, path)
 			if err != nil {
-				return err
+				return positions.Position{}, err
 			}
 		} else {
-			return err
+			return positions.Position{}, err
 		}
 
 		select {
 		case <-ctx.Done():
-			return nil
+			return positions.Position{}, nil
 		case <-ticker.C:
 		}
 	}
