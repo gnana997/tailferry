@@ -65,7 +65,7 @@ func run(ctx context.Context, args []string, out io.Writer, errOut io.Writer) er
 	var skippedLines map[cri.Reason]int
 	if *followFlag {
 		p := cri.NewProcessor(out, 256*1024)
-		if err := tail.FollowFile(ctx, *filePath, 250*time.Millisecond, func(line string, _ positions.Position) error {
+		if err := tail.FollowFile(ctx, *filePath, 250*time.Millisecond, positions.Position{}, func(line string, _ positions.Position) error {
 			return p.HandleLine(line)
 		}); err != nil {
 			return err
