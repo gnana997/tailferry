@@ -16,9 +16,17 @@ import (
 // end it waits for more, and after a rotation it moves to the new file. It
 // returns nil when ctx is cancelled. Rotations and other events that the caller
 // can't see are reported to logger.
+//
+// start is the position saved before the last stop. If path was rotated since
+// then, FollowFile first reads the rest of the rotated files (see catchUp).
 func FollowFile(ctx context.Context, logger *slog.Logger, path string, interval time.Duration, start positions.Position, handle func(line string, pos positions.Position) error) error {
 	// Every message from here on says which file it is about.
 	logger = logger.With("path", path)
+
+	start, err := catchUp(ctx, logger, path, start, handle)
+	if err != nil {
+		return err
+	}
 	for ctx.Err() == nil {
 		if err := followOne(ctx, logger, path, interval, start, handle); err != nil {
 			return err
@@ -49,9 +57,11 @@ func followOne(ctx context.Context, logger *slog.Logger, path string, interval t
 	if err != nil {
 		return err
 	}
-	// Inode 0 means there was no saved position, so there is nothing to warn about.
+	// Inode 0 means there was no saved position, so there is nothing to warn
+	// about. catchUp already handled a rotation, so this is a file that got
+	// shorter while tailferry was stopped.
 	if start.Inode != 0 && startAt == 0 && start.Offset > 0 {
-		logger.Warn("saved position is for another file, reading from the start",
+		logger.Warn("saved position doesn't fit the file any more, reading from the start",
 			"saved_inode", start.Inode, "saved_offset", start.Offset, "inode", pos.Inode)
 	}
 	logger.Info("reading file", "inode", pos.Inode, "offset", startAt)

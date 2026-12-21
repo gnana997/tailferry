@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -321,11 +320,7 @@ func TestFollowFileReportsPositions(t *testing.T) {
 		if len(got) != 2 {
 			t.Fatalf("got %d positions, want 2", len(got))
 		}
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		inode := info.Sys().(*syscall.Stat_t).Ino
+		inode := savedAt(t, path, 0).Inode
 		for i, wantOffset := range []int64{4, 8} {
 			want := positions.Position{Inode: inode, Head: []byte("one\ntwo\n"), Offset: wantOffset}
 			if !reflect.DeepEqual(got[i], want) {
@@ -358,14 +353,17 @@ func TestFollowFileResumes(t *testing.T) {
 	})
 }
 
-// The file was rotated while tailferry was stopped, so the saved position
-// belongs to the old file and the new one must be read from the start.
-func TestFollowFileIgnoresPositionOfOtherFile(t *testing.T) {
+// The file was rotated while tailferry was stopped, and the rotated file is
+// gone too. Its last line is lost; the new file must be read from the start.
+func TestFollowFileIgnoresPositionOfGoneFile(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "0.log")
 		writeFile(t, path, "one\ntwo\n")
 		start := savedAt(t, path, 4)
 		rotate(t, path, "alpha\nbeta\n")
+		if err := os.Remove(path + ".old"); err != nil {
+			t.Fatal(err)
+		}
 
 		lines, offsets := followAWhile(t, discard, path, start, nil)
 
@@ -403,14 +401,15 @@ func TestFollowFileIgnoresOffsetPastEnd(t *testing.T) {
 	})
 }
 
-// The messages a person running tailferry needs: which file is read from where,
-// a saved position that doesn't fit, and moving on after a rotation.
+// The messages a person running tailferry needs: catching up on a file that
+// was rotated while stopped, which file is read from where, and moving on
+// after a rotation.
 func TestFollowFileLogs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "0.log")
 		writeFile(t, path, "one\ntwo\n")
 		start := savedAt(t, path, 4)
-		rotate(t, path, "alpha\n") // rotated while stopped: start no longer fits
+		rotate(t, path, "alpha\n") // rotated while stopped: start is in 0.log.old
 
 		var logs bytes.Buffer
 		logger := slog.New(slog.NewTextHandler(&logs, nil))
@@ -419,7 +418,7 @@ func TestFollowFileLogs(t *testing.T) {
 		})
 
 		for _, want := range []string{
-			`level=WARN msg="saved position is for another file, reading from the start" path=` + path,
+			`level=INFO msg="catching up on rotated file" path=` + path + ` file=` + path + `.old`,
 			`level=INFO msg="reading file" path=` + path,
 			`level=INFO msg="finished the rotated file, moving to the new one" path=` + path,
 		} {

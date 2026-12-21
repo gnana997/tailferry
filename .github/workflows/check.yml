@@ -22,6 +22,12 @@ jobs:
         run: gofmt -d .
       - name: Vet
         run: go vet ./...
+      # tailferry only runs on Linux, but inode_other.go keeps the code
+      # building on a Mac or Windows laptop. This checks that it still does.
+      - name: Vet for macOS and Windows
+        run: |
+          GOOS=darwin go vet ./...
+          GOOS=windows go vet ./...
       - name: Lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
